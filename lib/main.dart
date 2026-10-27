@@ -1,0 +1,268 @@
+import 'package:flutter/material.dart';
+
+import 'models/food_product.dart';
+import 'screens/home_screen.dart';
+import 'screens/log_screen.dart';
+import 'screens/search_screen.dart';
+import 'screens/settings_screen.dart';
+import 'screens/stats_screen.dart';
+import 'services/food_storage.dart';
+import 'theme/app_theme.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const FoodLogApp());
+}
+
+class FoodLogApp extends StatelessWidget {
+  const FoodLogApp({super.key});
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'FoodLog',
+        debugShowCheckedModeBanner: false,
+        theme: buildAppTheme(),
+        home: const FoodLogHomePage(),
+      );
+}
+
+/// Shell navigasi; fitur masing-masing dipisahkan di lib/screens.
+class FoodLogHomePage extends StatefulWidget {
+  final FoodStorage? storage;
+
+  const FoodLogHomePage({super.key, this.storage});
+
+  @override
+  State<FoodLogHomePage> createState() => _FoodLogHomePageState();
+}
+
+class _FoodLogHomePageState extends State<FoodLogHomePage>
+    with WidgetsBindingObserver {
+  late final FoodStorage _storage;
+  final List<bool> _visitedPages = [true, false, false, false, false];
+  List<FoodEntry> _entries = [];
+  bool _loading = true;
+  bool _indonesiaOnly = true;
+  int _selectedPage = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _storage = widget.storage ?? FoodStorage();
+    WidgetsBinding.instance.addObserver(this);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      // Perbarui label tanggal dan grafik saat aplikasi dibuka kembali.
+      setState(() {});
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      final entries = await _storage.loadEntries();
+      final filter = await _storage.loadIndonesiaOnly();
+      if (!mounted) return;
+      setState(() {
+        _entries = entries;
+        _indonesiaOnly = filter;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _notice('Data lokal tidak dapat dimuat. Periksa penyimpanan perangkat.');
+      });
+    }
+  }
+
+  void _notice(String message, {SnackBarAction? action}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message), action: action));
+  }
+
+  void _navigate(int page) {
+    if (page == _selectedPage) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _selectedPage = page;
+      _visitedPages[page] = true;
+    });
+  }
+
+  Future<void> _save() async {
+    try {
+      await _storage.saveEntries(_entries);
+    } catch (_) {
+      _notice('Gagal menyimpan catatan. Coba lagi.');
+    }
+  }
+
+  void _add(FoodProduct product, int grams) {
+    final now = DateTime.now();
+    setState(() {
+      _entries.insert(0, FoodEntry(
+        id: now.microsecondsSinceEpoch.toString(),
+        product: product,
+        grams: grams,
+        loggedAt: now,
+      ));
+    });
+    _save();
+    _notice('${product.name} ($grams g) berhasil dicatat.',
+        action: SnackBarAction(
+          label: 'Lihat catatan',
+          onPressed: () => _navigate(1),
+        ));
+  }
+
+  void _remove(String id) {
+    setState(() => _entries.removeWhere((entry) => entry.id == id));
+    _save();
+    _notice('Catatan dihapus.');
+  }
+
+  Future<void> _changeFilter(bool value) async {
+    setState(() => _indonesiaOnly = value);
+    try {
+      await _storage.saveIndonesiaOnly(value);
+    } catch (_) {
+      if (mounted) _notice('Pilihan filter belum tersimpan.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    return Scaffold(
+      extendBody: true,
+      body: SafeArea(
+        child: IndexedStack(
+          index: _selectedPage,
+          children: [
+            HomeScreen(
+              entries: _entries,
+              openSearch: () => _navigate(2),
+              openLog: () => _navigate(1),
+            ),
+            if (_visitedPages[1])
+              LogScreen(
+                entries: _entries,
+                onRemove: _remove,
+                openSearch: () => _navigate(2),
+              )
+            else
+              const SizedBox.shrink(),
+            if (_visitedPages[2])
+              SearchScreen(
+                indonesiaOnly: _indonesiaOnly,
+                onIndonesiaOnlyChanged: _changeFilter,
+                onAdd: _add,
+              )
+            else
+              const SizedBox.shrink(),
+            if (_visitedPages[3])
+              StatsScreen(entries: _entries)
+            else
+              const SizedBox.shrink(),
+            if (_visitedPages[4])
+              SettingsScreen(
+                indonesiaOnly: _indonesiaOnly,
+                onIndonesiaOnlyChanged: _changeFilter,
+              )
+            else
+              const SizedBox.shrink(),
+          ],
+        ),
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+      floatingActionButton: SizedBox(
+        width: 74,
+        height: 74,
+        child: FloatingActionButton(
+          heroTag: 'foodlog-search',
+          elevation: 4,
+          shape: const CircleBorder(),
+          backgroundColor: _selectedPage == 2
+              ? AppColors.darkGreen
+              : AppColors.green,
+          foregroundColor: Colors.white,
+          onPressed: () => _navigate(2),
+          tooltip: 'Cari dan catat makanan',
+          child: const Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.add_rounded, size: 32),
+              Text('CATAT',
+                  style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 9,
+                      letterSpacing: 1.1)),
+            ],
+          ),
+        ),
+      ),
+      bottomNavigationBar: BottomAppBar(
+        color: Colors.white,
+        surfaceTintColor: Colors.white,
+        padding: EdgeInsets.zero,
+        height: 77,
+        shape: const CircularNotchedRectangle(),
+        notchMargin: 9,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _navItem(0, Icons.home_rounded, Icons.home_outlined, 'Beranda'),
+            _navItem(1, Icons.menu_book_rounded, Icons.menu_book_outlined,
+                'Catatan'),
+            const SizedBox(width: 78),
+            _navItem(3, Icons.bar_chart_rounded, Icons.bar_chart_outlined,
+                'Statistik'),
+            _navItem(4, Icons.settings_rounded, Icons.settings_outlined,
+                'Pengaturan'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _navItem(int page, IconData activeIcon, IconData icon, String label) {
+    final isActive = _selectedPage == page;
+    return Expanded(
+      child: InkWell(
+        onTap: () => _navigate(page),
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(isActive ? activeIcon : icon,
+                size: 23,
+                color: isActive ? AppColors.green : AppColors.secondary),
+            const SizedBox(height: 4),
+            Text(label,
+                maxLines: 1,
+                style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: isActive ? FontWeight.w800 : FontWeight.w500,
+                    color: isActive ? AppColors.green : AppColors.secondary)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
